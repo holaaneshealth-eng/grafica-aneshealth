@@ -35,6 +35,7 @@ const MILESTONES = MILESTONE_QUICK;
 
 export function Phase2({ cs, onToast, onAddVitalsAt }: Props) {
   const [tab, setTab] = useState<Tab>("record");
+  const theme = useStore((s) => s.theme);
   return (
     <div>
       {/* Registro del monitor: vía por imagen (1/2) + manual. Visible en cualquier pestaña. */}
@@ -63,7 +64,7 @@ export function Phase2({ cs, onToast, onAddVitalsAt }: Props) {
         <div className="card">
           <h2>Gráfica anestésica</h2>
           <p className="sub">Hemodinámica, fármacos y eventos sobre el mismo eje de tiempo. Toca la gráfica para añadir constantes en ese momento.</p>
-          <AnesthesiaChart cs={cs} onTimeClick={onAddVitalsAt} />
+          <AnesthesiaChart cs={cs} light={theme === "light"} onTimeClick={onAddVitalsAt} />
         </div>
       )}
     </div>

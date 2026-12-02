@@ -7,6 +7,7 @@ import { projectCase, buildTimeline, type TimelineItem } from "./projection";
 import { api, ApiError, setCsrfToken, type ApiCase, type ApiEvent, type ApiUser, type ApiAnesthesiologist, type ApiInductionTemplate } from "../api";
 import type { DrugDef } from "../domain/drugs";
 import { setCustomDrugs, upsertCustomDrugLocal, getCustomDrugs, readLegacyCustomDrugs, clearLegacyCustomDrugs } from "../domain/customDrugs";
+import { getStoredTheme, applyTheme, storeTheme, type Theme } from "../theme";
 
 // Retencion informativa (el backend aplica el autoborrado real de 15 dias).
 export const RETENTION_DAYS = 15;
@@ -98,6 +99,8 @@ interface AppState {
   settings: { laborFirstTestMin: number; laborReevalMin: number };
   // Mensaje a mostrar en la pantalla de login (p. ej. "sesión cerrada en otro dispositivo").
   authNotice: string | null;
+  // Tema de la interfaz (device-local). El PDF no se ve afectado.
+  theme: Theme;
 
   // sesion
   bootstrap: () => Promise<void>;
@@ -122,6 +125,8 @@ interface AppState {
   addCustomDrug: (def: DrugDef) => void;
   loadAnesthesiologists: () => Promise<void>;
   loadInductionTemplates: () => Promise<void>;
+  setTheme: (t: Theme) => void;
+  toggleTheme: () => void;
 
   // permisos / selectores
   canWrite: (caseId: string) => boolean;
@@ -144,6 +149,7 @@ export const useStore = create<AppState>((set, get) => ({
   inductionTemplates: [],
   settings: { laborFirstTestMin: 60, laborReevalMin: 100 },
   authNotice: null,
+  theme: getStoredTheme(),
 
   bootstrap: async () => {
     try {
@@ -187,6 +193,13 @@ export const useStore = create<AppState>((set, get) => ({
       /* las plantillas pueden no estar disponibles; se usa lista vacía */
     }
   },
+
+  setTheme: (t) => {
+    applyTheme(t);
+    storeTheme(t);
+    set({ theme: t });
+  },
+  toggleTheme: () => get().setTheme(get().theme === "dark" ? "light" : "dark"),
 
   // Carga el catálogo "Otro fármaco" del servidor y migra los que quedaran guardados
   // en el navegador por la versión anterior (una sola vez).

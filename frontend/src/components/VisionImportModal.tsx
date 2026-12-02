@@ -238,9 +238,9 @@ export function VisionImportModal({ cs, onClose, onDone, initialImages, onSaveAs
                       {it.duplicatePhoto ? (
                         <span className="muted">Ya importado</span>
                       ) : it.conflict ? (
-                        <span style={{ color: "#b45309" }}>Manual: {formatNum(it.manualValue!)} · marca para sustituir</span>
+                        <span style={{ color: "var(--warn)" }}>Manual: {formatNum(it.manualValue!)} · marca para sustituir</span>
                       ) : (
-                        <span style={{ color: "#0e7c7b" }}>Nuevo</span>
+                        <span style={{ color: "var(--accent)" }}>Nuevo</span>
                       )}
                     </td>
                   </tr>
