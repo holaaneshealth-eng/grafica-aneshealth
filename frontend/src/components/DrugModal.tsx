@@ -9,6 +9,8 @@ import type { CaseState, InfusionRecord } from "../domain/events";
 import { nowLocalInput, isoFromLocalInput, durationBetween } from "../utils/time";
 import { lactationFor, localAnestheticMax, PED_DOSES, type PedDose } from "../domain/clinical";
 import { laborLaWarning, laborLaConfirmText } from "../domain/laborLaMax";
+import { resolvedDose } from "../domain/inductionTemplates";
+import type { ApiInductionTemplate } from "../api";
 
 // Perfusión de "ritmo simple" no ponderada (p. ej. oxitocina UI/h, amiodarona mg/h).
 const SIMPLE_RATE_RE = /^(UI|mg|mcg|µg)\s*\/\s*h$/i;
@@ -33,7 +35,31 @@ interface Props {
   onlyLocal?: boolean;
 }
 
-type Mode = "bolus" | "infusion" | "plantillas" | "pediatrica";
+type Mode = "bolus" | "infusion" | "induccion" | "diluciones" | "pediatrica";
+
+// Fármacos añadidos a "la lista" pendientes de registrar de una vez (a la misma hora).
+// Los bolos se guardan de forma estructurada (dosis editable en la propia lista); las
+// perfusiones guardan el payload ya construido (se editan quitándolas y volviendo a añadir).
+interface PendingBolus {
+  key: string;
+  kind: "bolus";
+  drug: string;
+  unit: string;
+  route: string;
+  adrenaline: boolean;
+  concVol?: boolean; // anestésico local con concentración/volumen
+  dose: string; // dosis total (vacío si falta, p. ej. plantilla por kg sin peso)
+  conc?: string;
+  vol?: string;
+}
+interface PendingInfusion {
+  key: string;
+  kind: "infusion";
+  drug: string;
+  summary: string;
+  payload: Record<string, unknown>; // sin id/startedAt (se inyectan al registrar)
+}
+type PendingItem = PendingBolus | PendingInfusion;
 const DOSE_UNITS: DoseRateUnit[] = ["mcg/kg/min", "mcg/kg/h", "mg/kg/h", "mg/kg/min"];
 // Formatos seleccionables para el ritmo de perfusión (incluye TCI plasmática/efecto).
 const RATE_UNITS = ["ml/h", "mcg/kg/min", "mcg/kg/h", "mg/kg/h", "mg/kg/min", "TCI plasmática", "TCI efecto"];
@@ -46,7 +72,9 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
   const append = useStore((s) => s.append);
   const addCustomDrug = useStore((s) => s.addCustomDrug);
   const customDrugs = useStore((s) => s.customDrugs); // repinta los chips al añadir uno nuevo
+  const inductionTemplates = useStore((s) => s.inductionTemplates); // plantillas de inducción (servidor)
   const [mode, setMode] = useState<Mode>("bolus");
+  const [pending, setPending] = useState<PendingItem[]>([]); // "la lista" de fármacos a registrar a la vez
   const [drug, setDrug] = useState("");
   const [time, setTime] = useState(nowLocalInput());
 
@@ -111,13 +139,17 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
   // administración) se calcula el % de su dosis máxima para el peso, y se SUMAN los %.
   // Avisa si la suma supera el 100 %, con el desglose por fármaco. Devuelve true si se
   // puede guardar (no aplica, no supera, o el usuario lo confirma).
-  function localMaxOk(triggerDrug: string, at: string, newBolusMg: number, adrenaline: boolean): boolean {
-    if (!localAnestheticMax(triggerDrug)) return true; // solo al registrar un anestésico local
+  function localMaxBatchOk(newItems: { drug: string; mg: number; adrenaline: boolean }[], at: string): boolean {
+    const laAll = newItems.filter((it) => localAnestheticMax(it.drug)); // solo si hay algún anestésico local nuevo
+    if (laAll.length === 0) return true;
     // En analgesia de parto: solo bolos (carga, rescates, extensión) de las 2 h previas,
-    // sin contar la perfusión de la bomba.
+    // sin contar la perfusión de la bomba. Se avisa por cada anestésico local de la lista.
     if (cs.caseType === "analgesia_parto") {
-      const txt = laborLaConfirmText(laborLaWarning(cs, triggerDrug, newBolusMg, at, adrenaline));
-      return txt ? window.confirm(txt) : true;
+      for (const it of laAll) {
+        const txt = laborLaConfirmText(laborLaWarning(cs, it.drug, it.mg, at, it.adrenaline));
+        if (txt && !window.confirm(txt)) return false;
+      }
+      return true;
     }
     const w = cs.preop.weightKg;
     if (!w || w <= 0) {
@@ -135,7 +167,8 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
       const mg = infusionMgUpTo(inf, untilMs);
       if (mg > 0) items.push({ drug: inf.drug, mg, adrenaline: inf.adrenaline });
     });
-    if (newBolusMg > 0) items.push({ drug: triggerDrug, mg: newBolusMg, adrenaline });
+    // Toda la lista nueva de anestésicos locales (bolos pendientes de registrar).
+    for (const it of laAll) if (it.mg > 0) items.push({ drug: it.drug, mg: it.mg, adrenaline: it.adrenaline });
 
     const byLabel = new Map<string, { mg: number; pct: number }>();
     let total = 0;
@@ -157,6 +190,11 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
     return window.confirm(
       `Dosis acumulada de anestésicos locales: ${formatNum(round(total, 0))} % de la máxima para ${formatNum(w)} kg (la toxicidad es aditiva).\n\n${lines}\n\n¿Guardar de todas formas?`,
     );
+  }
+
+  // Compatibilidad: un solo fármaco (lo usan los cambios de ritmo de una perfusión en curso).
+  function localMaxOk(triggerDrug: string, at: string, newBolusMg: number, adrenaline: boolean): boolean {
+    return localMaxBatchOk([{ drug: triggerDrug, mg: newBolusMg, adrenaline }], at);
   }
 
   const def = drugByName(drug);
@@ -298,100 +336,186 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
     return c * 10 * v; // 1% = 10 mg/ml
   }, [conc, volml]);
 
-  // ----- Guardar -----
-  function saveBolus() {
-    const at = isoFromLocalInput(time);
+  // ----- "La lista": añadir varios fármacos y registrarlos a la misma hora -----
+
+  // Limpia los campos de la entrada tras añadirla a la lista (conserva hora, peso y vía).
+  function resetEntry() {
+    setDrug("");
+    setDose("");
+    setConc("");
+    setVolml("");
+    setRate("");
+    setAmount("");
+    setDiluent("");
+    setGasPercent("");
+    setWithAdr(false);
+    setTciModel("");
+  }
+
+  // Construye el bolo pendiente desde la entrada actual (null si falta lo esencial).
+  function currentBolusItem(): PendingBolus | null {
+    const name = drug.trim();
+    if (!name) return null;
     if (isConcVol) {
-      if (!drug || !concVolDose) return;
-      if (!localMaxOk(drug, at, concVolDose, withAdr)) return;
-      append(cs.caseId, "DRUG_BOLUS", { id: rid(), drug, dose: concVolDose, unit: "mg", at, route: effRoute, concentration: parseFloat(conc.replace(",", ".")), volumeMl: parseFloat(volml.replace(",", ".")), ...(withAdr ? { adrenaline: true } : {}) }, at);
-      onDone(`${drug} ${formatNum(concVolDose)} mg`);
-      onClose();
-      return;
+      if (!conc || !volml) return null;
+      return { key: rid(), kind: "bolus", drug: name, unit: "mg", route: effRoute, adrenaline: withAdr, concVol: true, dose: "", conc, vol: volml };
     }
-    const d = parseFloat(dose.replace(",", "."));
-    if (!drug || !d) return;
-    const thisMg = unit === "mg" ? d : unit === "mcg" ? d / 1000 : 0;
-    if (!localMaxOk(drug, at, thisMg, withAdr)) return;
-    registerIfCustom({ unit });
-    append(cs.caseId, "DRUG_BOLUS", { id: rid(), drug, dose: d, unit, at, route: effRoute, ...(withAdr && isLocalAnesthetic ? { adrenaline: true } : {}) }, at);
-    onDone(`${drug} ${formatNum(d)} ${unit} registrado`);
-    onClose();
+    if (!dose) return null;
+    return { key: rid(), kind: "bolus", drug: name, unit, route: effRoute, adrenaline: withAdr && isLocalAnesthetic, dose };
   }
 
-  function saveNewGas() {
-    const pct = parseFloat(gasPercent.replace(",", "."));
-    if (!drug || !pct) return;
-    const at = isoFromLocalInput(time);
-    append(cs.caseId, "INFUSION_STARTED", { id: rid(), drug, gas: true, gasPercent: pct, amount: 0, amountUnit: "%", diluentVolumeMl: 0, concentration: pct, concentrationUnit: "% esp", rateMlH: 0, weightBasedDose: 0, doseUnit: "% esp", summary: `${formatNum(pct)} % (espirado)`, startedAt: at, active: true }, at);
-    onDone(`Sevoflurano ${formatNum(pct)}% iniciado`);
-    onClose();
-  }
-
-  function saveNewFluid() {
-    if (!drug) return;
-    const at = isoFromLocalInput(time);
-    append(cs.caseId, "INFUSION_STARTED", { id: rid(), drug, fluid: true, volumeMl: FLUID_VOLUME, amount: 0, amountUnit: "ml", diluentVolumeMl: 0, concentration: 0, concentrationUnit: "ml", rateMlH: 0, weightBasedDose: 0, doseUnit: "ml", summary: `${FLUID_VOLUME} ml (en curso)`, startedAt: at, active: true }, at);
-    onDone(`${drug} ${FLUID_VOLUME} ml iniciado`);
-    onClose();
-  }
-
-  // Perfusión de ritmo simple (oxitocina UI/h, amiodarona mg/h): se registra el ritmo tal cual.
-  function saveNewSimpleRate() {
-    const unit = def?.infusionRateUnit;
-    if (!drug || !unit) return;
-    const r = parseFloat(rate.replace(",", "."));
-    if (!isFinite(r) || r <= 0) return;
-    const at = isoFromLocalInput(time);
-    const base = unit.replace(/\s*\/\s*h$/i, ""); // UI/h -> UI, mg/h -> mg
-    append(
-      cs.caseId,
-      "INFUSION_STARTED",
-      {
-        id: rid(), drug, route: effRoute,
-        amount: 0, amountUnit: "mg", diluentVolumeMl: 0, concentration: 0, concentrationUnit: base,
-        rateMlH: r, weightBasedDose: r, doseUnit: unit, summary: `${formatNum(r)} ${unit}`, startedAt: at, active: true,
-      },
-      at,
-    );
-    onDone(`Perfusión ${drug} ${formatNum(r)} ${unit} iniciada`);
-    onClose();
-  }
-
-  function saveNewInfusion() {
-    if (isGas) return saveNewGas();
-    if (isFluid) return saveNewFluid();
-    if (isSimpleRate) return saveNewSimpleRate();
-    const at = isoFromLocalInput(time);
-    const w = parseFloat(weight.replace(",", "."));
+  // Construye la perfusión pendiente desde la entrada actual (payload sin id/startedAt).
+  function currentInfusionItem(): PendingInfusion | null {
+    const name = drug.trim();
+    if (!name) return null;
+    if (isGas) {
+      const pct = parseFloat(gasPercent.replace(",", "."));
+      if (!isFinite(pct) || pct <= 0) return null;
+      return { key: rid(), kind: "infusion", drug: name, summary: `${name} · ${formatNum(pct)} % (gas)`, payload: { drug: name, gas: true, gasPercent: pct, amount: 0, amountUnit: "%", diluentVolumeMl: 0, concentration: pct, concentrationUnit: "% esp", rateMlH: 0, weightBasedDose: 0, doseUnit: "% esp", summary: `${formatNum(pct)} % (espirado)`, active: true } };
+    }
+    if (isFluid) {
+      return { key: rid(), kind: "infusion", drug: name, summary: `${name} · ${FLUID_VOLUME} ml`, payload: { drug: name, fluid: true, volumeMl: FLUID_VOLUME, amount: 0, amountUnit: "ml", diluentVolumeMl: 0, concentration: 0, concentrationUnit: "ml", rateMlH: 0, weightBasedDose: 0, doseUnit: "ml", summary: `${FLUID_VOLUME} ml (en curso)`, active: true } };
+    }
+    if (isSimpleRate) {
+      const u = def?.infusionRateUnit;
+      const r = parseFloat(rate.replace(",", "."));
+      if (!u || !isFinite(r) || r <= 0) return null;
+      const base = u.replace(/\s*\/\s*h$/i, "");
+      return { key: rid(), kind: "infusion", drug: name, summary: `${name} · ${formatNum(r)} ${u}`, payload: { drug: name, route: effRoute, amount: 0, amountUnit: "mg", diluentVolumeMl: 0, concentration: 0, concentrationUnit: base, rateMlH: r, weightBasedDose: r, doseUnit: u, summary: `${formatNum(r)} ${u}`, active: true } };
+    }
     if (isTci) {
       const target = parseFloat(rate.replace(",", "."));
-      if (!drug || !isFinite(target) || target <= 0) return;
-      registerIfCustom({ unit: amountUnit, infusionDoseUnit: doseUnit });
+      if (!isFinite(target) || target <= 0) return null;
       const modeLabel = tciMode === "plasma" ? "Cp" : "Ce";
-      append(
-        cs.caseId,
-        "INFUSION_STARTED",
-        {
-          id: rid(), drug, route: effRoute, tci: tciMode, tciUnit, tciModel: tciModel || undefined,
-          amount: 0, amountUnit, diluentVolumeMl: 0, concentration: 0, concentrationUnit: tciUnit,
-          rateMlH: target, weightBasedDose: target, doseUnit: `${tciUnit} (${modeLabel})`,
-          summary: `${modeLabel} ${formatNum(target)} ${tciUnit}${tciModel ? ` (${tciModel})` : ""}`, startedAt: at, active: true,
-        },
-        at,
-      );
-      onDone(`Perfusión TCI ${drug} iniciada`);
+      const sum = `${modeLabel} ${formatNum(target)} ${tciUnit}${tciModel ? ` (${tciModel})` : ""}`;
+      return { key: rid(), kind: "infusion", drug: name, summary: `${name} · ${sum}`, payload: { drug: name, route: effRoute, tci: tciMode, tciUnit, tciModel: tciModel || undefined, amount: 0, amountUnit, diluentVolumeMl: 0, concentration: 0, concentrationUnit: tciUnit, rateMlH: target, weightBasedDose: target, doseUnit: `${tciUnit} (${modeLabel})`, summary: sum, active: true } };
+    }
+    if (!calc) return null;
+    let summary = calc.summary;
+    if (isPropofol && propofolMgKgH && !calc.doseUnit.startsWith("mg/kg/h")) summary = `${calc.summary} · ${formatNum(propofolMgKgH.weightBasedDose)} mg/kg/h`;
+    return { key: rid(), kind: "infusion", drug: name, summary: `${name} · ${summary}`, payload: { drug: name, route: effRoute, amount: parseFloat(amount.replace(",", ".")), amountUnit, diluentVolumeMl: parseFloat(diluent.replace(",", ".")), concentration: calc.concentration, concentrationUnit: calc.concentrationUnit, rateMlH: calc.effRateMlH, weightBasedDose: calc.weightBasedDose, doseUnit: calc.doseUnit, summary, active: true, ...(withAdr && isLocalAnesthetic ? { adrenaline: true } : {}) } };
+  }
+
+  function currentEntryItem(): PendingItem | null {
+    return mode === "bolus" ? currentBolusItem() : mode === "infusion" ? currentInfusionItem() : null;
+  }
+
+  // Efectos secundarios al fijar una entrada (fármaco nuevo al catálogo, peso actualizado).
+  function registerEntrySideEffects() {
+    if (mode === "bolus") {
+      registerIfCustom({ unit });
+    } else if (mode === "infusion") {
+      registerIfCustom({ unit: amountUnit, infusionDoseUnit: isTci ? doseUnit : calc?.doseUnit });
+      if (!isGas && !isFluid && !isSimpleRate && !isTci) {
+        const w = parseFloat(weight.replace(",", "."));
+        if (w && w !== cs.preop.weightKg) append(cs.caseId, "WEIGHT_UPDATED", { weightKg: w });
+      }
+    }
+  }
+
+  // "Añadir a la lista": no cierra, permite seguir añadiendo.
+  function addToList() {
+    const item = currentEntryItem();
+    if (!item) return;
+    registerEntrySideEffects();
+    setPending((p) => [...p, item]);
+    resetEntry();
+  }
+
+  function removePending(key: string) {
+    setPending((p) => p.filter((x) => x.key !== key));
+  }
+  function updatePendingBolus(key: string, field: "dose" | "conc" | "vol", value: string) {
+    setPending((p) => p.map((x) => (x.key === key && x.kind === "bolus" ? { ...x, [field]: value } : x)));
+  }
+
+  // Dosis total (y mg para el cálculo de anestésicos locales) de un bolo pendiente.
+  function pendingBolusResolve(it: PendingBolus): { dose: number; mg: number } | null {
+    if (it.concVol) {
+      const c = parseFloat((it.conc ?? "").replace(",", "."));
+      const v = parseFloat((it.vol ?? "").replace(",", "."));
+      if (!isFinite(c) || !isFinite(v) || c <= 0 || v <= 0) return null;
+      const d = c * 10 * v;
+      return { dose: d, mg: localAnestheticMax(it.drug) ? d : 0 };
+    }
+    const d = parseFloat(it.dose.replace(",", "."));
+    if (!isFinite(d) || d <= 0) return null;
+    const mg = it.unit === "mg" ? d : it.unit === "mcg" ? d / 1000 : 0;
+    return { dose: d, mg: localAnestheticMax(it.drug) ? mg : 0 };
+  }
+
+  // "Registrar N fármacos": incluye la entrada en curso si es válida, valida dosis y la dosis
+  // máxima de anestésicos locales (toda la lista + lo ya registrado), y los guarda todos.
+  function commitAll() {
+    const current = currentEntryItem();
+    if (current) registerEntrySideEffects();
+    const items = current ? [...pending, current] : [...pending];
+    if (items.length === 0) {
       onClose();
       return;
     }
-    if (!drug || !calc) return;
-    if (!localMaxOk(drug, at, 0, withAdr)) return;
-    if (w && w !== cs.preop.weightKg) append(cs.caseId, "WEIGHT_UPDATED", { weightKg: w });
-    registerIfCustom({ unit: amountUnit, infusionDoseUnit: calc.doseUnit });
-    let summary = calc.summary;
-    if (isPropofol && propofolMgKgH && !calc.doseUnit.startsWith("mg/kg/h")) summary = `${calc.summary} · ${formatNum(propofolMgKgH.weightBasedDose)} mg/kg/h`;
-    append(cs.caseId, "INFUSION_STARTED", { id: rid(), drug, route: effRoute, amount: parseFloat(amount.replace(",", ".")), amountUnit, diluentVolumeMl: parseFloat(diluent.replace(",", ".")), concentration: calc.concentration, concentrationUnit: calc.concentrationUnit, rateMlH: calc.effRateMlH, weightBasedDose: calc.weightBasedDose, doseUnit: calc.doseUnit, summary, startedAt: at, active: true, ...(withAdr && isLocalAnesthetic ? { adrenaline: true } : {}) }, at);
-    onDone(`Perfusión ${drug} iniciada`);
+    const at = isoFromLocalInput(time);
+    const resolved = new Map<string, { dose: number; mg: number }>();
+    const laItems: { drug: string; mg: number; adrenaline: boolean }[] = [];
+    for (const it of items) {
+      if (it.kind !== "bolus") continue;
+      const r = pendingBolusResolve(it);
+      if (!r) {
+        window.alert(`Falta la dosis de ${it.drug}. Complétala o quítalo de la lista.`);
+        return;
+      }
+      resolved.set(it.key, r);
+      if (r.mg > 0) laItems.push({ drug: it.drug, mg: r.mg, adrenaline: it.adrenaline });
+    }
+    if (laItems.length > 0 && !localMaxBatchOk(laItems, at)) return;
+
+    for (const it of items) {
+      if (it.kind === "bolus") {
+        const r = resolved.get(it.key)!;
+        append(
+          cs.caseId,
+          "DRUG_BOLUS",
+          {
+            id: rid(), drug: it.drug, dose: r.dose, unit: it.concVol ? "mg" : it.unit, at, route: it.route,
+            ...(it.concVol ? { concentration: parseFloat((it.conc ?? "").replace(",", ".")), volumeMl: parseFloat((it.vol ?? "").replace(",", ".")) } : {}),
+            ...(it.adrenaline ? { adrenaline: true } : {}),
+          },
+          at,
+        );
+      } else {
+        append(cs.caseId, "INFUSION_STARTED", { id: rid(), ...it.payload, startedAt: at }, at);
+      }
+    }
+    onDone(items.length === 1 ? `${items[0].drug} registrado` : `${items.length} fármacos registrados`);
+    onClose();
+  }
+
+  // Carga una plantilla de inducción en la lista con las dosis calculadas al peso del paciente.
+  function loadTemplate(t: ApiInductionTemplate) {
+    const w = cs.preop.weightKg ?? undefined;
+    let missingWeight = false;
+    const items: PendingBolus[] = t.drugs.map((d) => {
+      const total = resolvedDose(d, w);
+      if (d.perKg && total == null) missingWeight = true;
+      const def2 = drugByName(d.drug);
+      return {
+        key: rid(),
+        kind: "bolus",
+        drug: d.drug,
+        unit: d.unit || (def2?.defaultUnit && def2.defaultUnit !== "%" ? def2.defaultUnit : "mg"),
+        route: d.route || def2?.defaultRoute || "IV",
+        adrenaline: false,
+        dose: total != null ? String(total) : "",
+      };
+    });
+    setPending((p) => [...p, ...items]);
+    setMode("bolus");
+    onDone(missingWeight ? "Plantilla cargada · Sin peso registrado: ajusta las dosis por kg" : `Plantilla «${t.name}» cargada`);
+  }
+
+  // Cierre con confirmación si quedan fármacos sin registrar.
+  function handleClose() {
+    if (pending.length > 0 && !window.confirm(`Hay ${pending.length} fármaco(s) en la lista sin registrar. ¿Cerrar y descartarlos?`)) return;
     onClose();
   }
 
@@ -475,14 +599,14 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
   const showChangeMode = mode === "infusion" && !!activeInf;
   const chipDrugs = useMemo(
     () =>
-      mode === "plantillas" || mode === "pediatrica"
+      mode === "induccion" || mode === "diluciones" || mode === "pediatrica"
         ? []
         : drugsForMode(mode).filter((d) => !onlyLocal || !!localAnestheticMax(d.name)),
     [mode, customDrugs, onlyLocal],
   );
 
   return (
-    <Modal title="Administrar fármaco" onClose={onClose}>
+    <Modal title="Administrar fármaco" onClose={handleClose}>
       <div className="seg">
         <button className={mode === "bolus" ? "on" : ""} onClick={() => setMode("bolus")} disabled={isGas || isFluid || showChangeMode}>
           Bolus
@@ -490,15 +614,18 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
         <button className={mode === "infusion" ? "on" : ""} onClick={() => setMode("infusion")}>
           Perfusión
         </button>
-        <button className={mode === "plantillas" ? "on" : ""} onClick={() => setMode("plantillas")} disabled={showChangeMode}>
+        <button className={mode === "induccion" ? "on" : ""} onClick={() => setMode("induccion")} disabled={showChangeMode}>
           Plantillas
+        </button>
+        <button className={mode === "diluciones" ? "on" : ""} onClick={() => setMode("diluciones")} disabled={showChangeMode}>
+          Diluciones
         </button>
         <button className={mode === "pediatrica" ? "on" : ""} onClick={() => setMode("pediatrica")} disabled={showChangeMode}>
           Pediátrica
         </button>
       </div>
 
-      {mode === "plantillas" ? (
+      {mode === "diluciones" ? (
         <TemplatePanel
           cs={cs}
           onDone={onDone}
@@ -508,6 +635,8 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
             setMode("infusion");
           }}
         />
+      ) : mode === "induccion" ? (
+        <InductionTemplatePicker templates={inductionTemplates} weightKg={cs.preop.weightKg ?? undefined} onLoad={loadTemplate} />
       ) : mode === "pediatrica" ? (
         <PediatricCalculator weight={pedWeight} onWeight={setPedWeight} />
       ) : (
@@ -564,7 +693,7 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
           <TimeField
             value={time}
             onChange={setTime}
-            label={showChangeMode ? "Hora del cambio" : mode === "infusion" ? "Hora de inicio de la perfusión" : "Hora de administración"}
+            label={showChangeMode ? "Hora del cambio" : pending.length > 0 ? "Hora (común a los fármacos de la lista)" : mode === "infusion" ? "Hora de inicio de la perfusión" : "Hora de administración"}
           />
 
           {!showChangeMode && (mode === "bolus" || (mode === "infusion" && !isGas && !isFluid)) && (
@@ -616,8 +745,8 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
                     <div className="big">{formatNum(concVolDose)} mg</div>
                   </div>
                 )}
-                <button className="btn primary block lg" onClick={saveBolus} disabled={!drug || !concVolDose}>
-                  Registrar
+                <button className="btn block lg" onClick={addToList} disabled={!drug || !concVolDose}>
+                  ➕ Añadir a la lista
                 </button>
               </>
             ) : (
@@ -662,8 +791,8 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
                     </select>
                   </div>
                 </div>
-                <button className="btn primary block lg" onClick={saveBolus} disabled={!drug || !dose}>
-                  Registrar bolus
+                <button className="btn block lg" onClick={addToList} disabled={!drug || !dose}>
+                  ➕ Añadir a la lista
                 </button>
               </>
             )
@@ -764,15 +893,15 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
                 <label>% en aire espirado</label>
                 <input inputMode="decimal" type="text" value={gasPercent} onChange={(e) => setGasPercent(e.target.value)} placeholder="Ej. 2,0" />
               </div>
-              <button className="btn primary block lg" onClick={saveNewGas} disabled={!drug || !gasPercent}>
-                Iniciar sevoflurano
+              <button className="btn block lg" onClick={addToList} disabled={!drug || !gasPercent}>
+                ➕ Añadir a la lista
               </button>
             </>
           ) : isFluid ? (
             <>
               <div className="alert">Suero: se cargan {FLUID_VOLUME} ml automáticamente. Para terminarlo, vuelve a pulsarlo y finaliza (calcula el ritmo medio).</div>
-              <button className="btn primary block lg" onClick={saveNewFluid} disabled={!drug}>
-                Iniciar {drug || "suero"} ({FLUID_VOLUME} ml)
+              <button className="btn block lg" onClick={addToList} disabled={!drug}>
+                ➕ Añadir {drug || "suero"} ({FLUID_VOLUME} ml) a la lista
               </button>
             </>
           ) : isSimpleRate ? (
@@ -782,8 +911,8 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
                 <label>Ritmo ({simpleRateUnit})</label>
                 <input inputMode="decimal" type="text" value={rate} onChange={(e) => setRate(e.target.value)} placeholder="Ej. 3" autoFocus />
               </div>
-              <button className="btn primary block lg" onClick={saveNewSimpleRate} disabled={!drug || !rate}>
-                Iniciar perfusión
+              <button className="btn block lg" onClick={addToList} disabled={!drug || !rate}>
+                ➕ Añadir a la lista
               </button>
             </>
           ) : (
@@ -826,8 +955,8 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
                       </select>
                     </div>
                   )}
-                  <button className="btn primary block lg" onClick={saveNewInfusion} disabled={!drug || !rate}>
-                    Iniciar TCI
+                  <button className="btn block lg" onClick={addToList} disabled={!drug || !rate}>
+                    ➕ Añadir TCI a la lista
                   </button>
                 </>
               ) : (
@@ -905,16 +1034,100 @@ export function DrugModal({ cs, onClose, onDone, initialRoute, onlyLocal = false
                     </div>
                   )}
                   {!weight && <div className="alert danger">Introduce el peso para calcular la dosis ponderada.</div>}
-                  <button className="btn primary block lg" onClick={saveNewInfusion} disabled={!drug || !calc}>
-                    Iniciar perfusión
+                  <button className="btn block lg" onClick={addToList} disabled={!drug || !calc}>
+                    ➕ Añadir a la lista
                   </button>
                 </>
               )}
             </>
           )}
+
+          {!showChangeMode && (
+            <>
+              {pending.length > 0 && (
+                <div className="card" style={{ background: "var(--bg)", marginTop: 12 }}>
+                  <div className="section-title" style={{ margin: "0 0 6px" }}>Lista a registrar ({pending.length}) · se guardan a la hora indicada arriba</div>
+                  <div className="pill-list">
+                    {pending.map((it) =>
+                      it.kind === "bolus" ? (
+                        <div className="pill" key={it.key} style={{ flexWrap: "wrap", gap: 6 }}>
+                          <span className="m" style={{ flex: "1 1 130px" }}>
+                            <strong>{it.drug}</strong> <span className="sm muted">{it.route}{it.concVol ? " · anest. local" : ""}</span>
+                          </span>
+                          {it.concVol ? (
+                            <>
+                              <input inputMode="decimal" style={{ width: 64 }} placeholder="%" value={it.conc ?? ""} onChange={(e) => updatePendingBolus(it.key, "conc", e.target.value)} />
+                              <input inputMode="decimal" style={{ width: 64 }} placeholder="ml" value={it.vol ?? ""} onChange={(e) => updatePendingBolus(it.key, "vol", e.target.value)} />
+                              <span className="sm muted">mg</span>
+                            </>
+                          ) : (
+                            <>
+                              <input inputMode="decimal" style={{ width: 90 }} placeholder="dosis" value={it.dose} onChange={(e) => updatePendingBolus(it.key, "dose", e.target.value)} />
+                              <span className="sm muted">{it.unit}</span>
+                            </>
+                          )}
+                          <button className="btn ghost" style={{ minHeight: 36, padding: "0 10px" }} onClick={() => removePending(it.key)} title="Quitar de la lista">
+                            ✕
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="pill" key={it.key}>
+                          <span className="m">
+                            <strong>{it.drug}</strong> <small className="muted">perfusión</small>
+                            <div className="sm">{it.summary}</div>
+                          </span>
+                          <button className="btn ghost" style={{ minHeight: 36, padding: "0 10px" }} onClick={() => removePending(it.key)} title="Quitar de la lista">
+                            ✕
+                          </button>
+                        </div>
+                      ),
+                    )}
+                  </div>
+                </div>
+              )}
+              <button className="btn primary block lg" style={{ marginTop: 12 }} onClick={commitAll} disabled={pending.length === 0 && !currentEntryItem()}>
+                {(() => {
+                  const n = pending.length + (currentEntryItem() ? 1 : 0);
+                  return n >= 2 ? `Registrar ${n} fármacos` : n === 1 ? "Registrar fármaco" : "Registrar";
+                })()}
+              </button>
+            </>
+          )}
         </>
       )}
     </Modal>
+  );
+}
+
+// Selector de plantillas de inducción: lista las plantillas del servidor y las carga en la
+// lista de fármacos con las dosis calculadas al peso del paciente.
+function InductionTemplatePicker({ templates, weightKg, onLoad }: { templates: ApiInductionTemplate[]; weightKg?: number; onLoad: (t: ApiInductionTemplate) => void }) {
+  if (templates.length === 0) {
+    return (
+      <div className="empty">
+        No hay plantillas de inducción. Un administrador puede crearlas en Administración → Ajustes → «Plantillas inducción».
+      </div>
+    );
+  }
+  return (
+    <div>
+      <p className="sub">
+        Carga una plantilla en la lista de fármacos. Las dosis por kg se calculan con el peso del paciente
+        {weightKg ? ` (${formatNum(weightKg)} kg)` : " — sin peso registrado, quedarán vacías para que las completes"}. Podrás ajustarlas antes de registrar.
+      </p>
+      <div className="pill-list">
+        {templates.map((t) => (
+          <button key={t.id} className="btn block" style={{ justifyContent: "flex-start", textAlign: "left", height: "auto", padding: "10px 12px" }} onClick={() => onLoad(t)}>
+            <span>
+              <strong>{t.name}</strong>
+              <div className="sm muted">
+                {t.drugs.map((d) => `${d.drug} ${d.dose} ${d.unit ?? "mg"}${d.perKg ? "/kg" : ""}`).join(" · ")}
+              </div>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 

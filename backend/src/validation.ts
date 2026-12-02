@@ -109,6 +109,26 @@ export const settingsSchema = z.object({
   laborReevalMin: z.number().int().min(0).max(600).optional(),
 });
 
+// ---- Plantillas de inducción ----
+// Cada fármaco lleva su vía y una dosis fija (total) o por kg; `perKg` indica cuál.
+export const inductionTemplateDrugSchema = z.object({
+  drug: z.string().min(1).max(80),
+  route: z.string().max(40).optional(),
+  perKg: z.boolean().optional(),
+  dose: z.number().positive().max(100000),
+  unit: z.string().max(16).optional(),
+});
+
+export const createInductionTemplateSchema = z.object({
+  name: z.string().min(1).max(80),
+  drugs: z.array(inductionTemplateDrugSchema).min(1).max(40),
+});
+
+export const updateInductionTemplateSchema = z.object({
+  name: z.string().min(1).max(80).optional(),
+  drugs: z.array(inductionTemplateDrugSchema).min(1).max(40).optional(),
+});
+
 export const createCustomDrugSchema = z.object({
   name: z.string().min(1).max(80),
   group: z.string().max(40).optional(),

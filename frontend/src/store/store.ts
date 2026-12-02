@@ -4,7 +4,7 @@
 import { create } from "zustand";
 import type { BaseEvent, EventType, CaseState } from "../domain/events";
 import { projectCase, buildTimeline, type TimelineItem } from "./projection";
-import { api, ApiError, setCsrfToken, type ApiCase, type ApiEvent, type ApiUser, type ApiAnesthesiologist } from "../api";
+import { api, ApiError, setCsrfToken, type ApiCase, type ApiEvent, type ApiUser, type ApiAnesthesiologist, type ApiInductionTemplate } from "../api";
 import type { DrugDef } from "../domain/drugs";
 import { setCustomDrugs, upsertCustomDrugLocal, getCustomDrugs, readLegacyCustomDrugs, clearLegacyCustomDrugs } from "../domain/customDrugs";
 
@@ -94,6 +94,7 @@ interface AppState {
   pending: PendingEvent[];
   customDrugs: DrugDef[]; // catálogo "Otro fármaco" (servidor), reflejado para repintar la UI
   anesthesiologists: ApiAnesthesiologist[]; // lista para seleccionar (firma / responsable)
+  inductionTemplates: ApiInductionTemplate[]; // plantillas de inducción (servidor, compartidas)
   settings: { laborFirstTestMin: number; laborReevalMin: number };
   // Mensaje a mostrar en la pantalla de login (p. ej. "sesión cerrada en otro dispositivo").
   authNotice: string | null;
@@ -120,6 +121,7 @@ interface AppState {
   loadCustomDrugs: () => Promise<void>;
   addCustomDrug: (def: DrugDef) => void;
   loadAnesthesiologists: () => Promise<void>;
+  loadInductionTemplates: () => Promise<void>;
 
   // permisos / selectores
   canWrite: (caseId: string) => boolean;
@@ -139,6 +141,7 @@ export const useStore = create<AppState>((set, get) => ({
   pending: loadQueue(),
   customDrugs: [],
   anesthesiologists: [],
+  inductionTemplates: [],
   settings: { laborFirstTestMin: 60, laborReevalMin: 100 },
   authNotice: null,
 
@@ -150,6 +153,7 @@ export const useStore = create<AppState>((set, get) => ({
       await get().refreshCases();
       await get().loadCustomDrugs();
       await get().loadAnesthesiologists();
+      await get().loadInductionTemplates();
       await get().loadSettings();
       await get().flush();
     } catch {
@@ -172,6 +176,15 @@ export const useStore = create<AppState>((set, get) => ({
       set({ anesthesiologists });
     } catch {
       /* la firma personal puede no estar disponible; se usa lista vacía */
+    }
+  },
+
+  loadInductionTemplates: async () => {
+    try {
+      const { templates } = await api.listInductionTemplates();
+      set({ inductionTemplates: templates });
+    } catch {
+      /* las plantillas pueden no estar disponibles; se usa lista vacía */
     }
   },
 

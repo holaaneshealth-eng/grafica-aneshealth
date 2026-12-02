@@ -373,3 +373,52 @@ export const customDrugs = {
     await query(`DELETE FROM custom_drugs WHERE id=$1`, [id]);
   },
 };
+
+export interface InductionTemplateRow {
+  id: string;
+  name: string;
+  drugs: string; // JSON de la lista de fármacos (vía + dosis fija o por kg)
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NewInductionTemplate {
+  id: string;
+  name: string;
+  drugs: string; // ya serializado a JSON
+  createdBy: string | null;
+  createdAt: string;
+}
+
+// Plantillas de inducción (nombre + lista de fármacos), compartidas entre todos los usuarios.
+export const inductionTemplates = {
+  async all(): Promise<InductionTemplateRow[]> {
+    return (await query<InductionTemplateRow>(`SELECT * FROM induction_templates ORDER BY name`)).rows;
+  },
+  async byId(id: string): Promise<InductionTemplateRow | undefined> {
+    return (await query<InductionTemplateRow>(`SELECT * FROM induction_templates WHERE id=$1`, [id])).rows[0];
+  },
+  async byNameCI(name: string): Promise<InductionTemplateRow | undefined> {
+    return (await query<InductionTemplateRow>(`SELECT * FROM induction_templates WHERE LOWER(name)=LOWER($1)`, [name])).rows[0];
+  },
+  async insert(t: NewInductionTemplate): Promise<void> {
+    await query(
+      `INSERT INTO induction_templates (id, name, drugs, created_by, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$5)
+       ON CONFLICT (LOWER(name)) DO NOTHING`,
+      [t.id, t.name, t.drugs, t.createdBy, t.createdAt],
+    );
+  },
+  async update(id: string, fields: { name?: string; drugs?: string }): Promise<void> {
+    await query(
+      `UPDATE induction_templates
+       SET name=COALESCE($2, name), drugs=COALESCE($3, drugs), updated_at=$4
+       WHERE id=$1`,
+      [id, fields.name ?? null, fields.drugs ?? null, new Date().toISOString()],
+    );
+  },
+  async remove(id: string): Promise<void> {
+    await query(`DELETE FROM induction_templates WHERE id=$1`, [id]);
+  },
+};
