@@ -19,6 +19,7 @@ const MS_CODES: { match: RegExp; code: string }[] = [
   { match: /despertar|educci[oó]n/i, code: "DES" },
   { match: /torniquete/i, code: "TQ" },
   { match: /clampaje|clamp/i, code: "CLP" },
+  { match: /reclut/i, code: "MR" },
 ];
 
 export function milestoneCode(label: string): string {
@@ -42,6 +43,7 @@ export const MILESTONE_QUICK = [
   "Fin de anestesia",
   "Fin de cirugía",
   "Salida de quirófano",
+  "Maniobra de reclutamiento",
   "Parada cardiorrespiratoria",
 ];
 

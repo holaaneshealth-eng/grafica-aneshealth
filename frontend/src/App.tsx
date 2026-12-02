@@ -268,7 +268,7 @@ export default function App() {
                       disabled={!phase2Ready(cs)}
                       onClick={endSurgery}
                     >
-                      {phase2Ready(cs) ? "Fin de cirugía" : "Completa checklist, monitor y técnica"}
+                      {phase2Ready(cs) ? "Fin de cirugía" : "Registra monitorización y técnica"}
                     </button>
                   </>
                 )}
