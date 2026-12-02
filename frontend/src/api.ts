@@ -140,6 +140,20 @@ export interface ApiAnesthesiologist {
   title: string;
 }
 
+// Plantillas de inducción (nombre + lista de fármacos con vía y dosis fija o por kg).
+export interface ApiInductionTemplateDrug {
+  drug: string;
+  route?: string;
+  perKg?: boolean;
+  dose: number;
+  unit?: string;
+}
+export interface ApiInductionTemplate {
+  id: string;
+  name: string;
+  drugs: ApiInductionTemplateDrug[];
+}
+
 export const api = {
   login: (username: string, password: string, force = false) =>
     request<{ user: ApiUser; csrfToken: string }>("/auth/login", "POST", { username, password, ...(force ? { force: true } : {}) }),
@@ -199,4 +213,12 @@ export const api = {
     request<{ ok: true }>(`/anesthesiologists/${id}/change-pin`, "POST", { currentPin, newPin }),
   signCase: (id: string, anesthesiologistId: string, pin: string) =>
     request<{ ok: true; signedBy: string; colegiado: string; title: string }>(`/cases/${id}/sign`, "POST", { anesthesiologistId, pin }),
+
+  // Plantillas de inducción (consulta: cualquier usuario; crear/editar/borrar: administrador).
+  listInductionTemplates: () => request<{ templates: ApiInductionTemplate[] }>("/induction-templates"),
+  addInductionTemplate: (t: { name: string; drugs: ApiInductionTemplateDrug[] }) =>
+    request<{ template: ApiInductionTemplate }>("/induction-templates", "POST", t),
+  updateInductionTemplate: (id: string, t: { name?: string; drugs?: ApiInductionTemplateDrug[] }) =>
+    request<{ template: ApiInductionTemplate }>(`/induction-templates/${id}`, "PATCH", t),
+  deleteInductionTemplate: (id: string) => request<{ ok: true }>(`/induction-templates/${id}`, "DELETE"),
 };

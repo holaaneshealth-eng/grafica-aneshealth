@@ -150,7 +150,7 @@ export async function migrate(): Promise<void> {
 // Estado de funciones opcionales que dependen de una migración que puede fallar sin
 // tumbar el servidor. `photos` controla la Vía 1 (fotos del monitor); `customDrugs`,
 // el catálogo compartido de fármacos añadidos a mano.
-export const dbFeatures = { photos: false, customDrugs: false, labor: false, anesthesiologists: false, singleSession: false };
+export const dbFeatures = { photos: false, customDrugs: false, labor: false, anesthesiologists: false, singleSession: false, inductionTemplates: false };
 
 // Esquema de la tabla de fotos del monitor (Vía 1). Idempotente (IF NOT EXISTS).
 // Se migra APARTE y de forma NO fatal: si falla, el servidor arranca igualmente y la
@@ -290,6 +290,36 @@ export async function migrateSessions(): Promise<void> {
     dbFeatures.singleSession = false;
     // eslint-disable-next-line no-console
     console.error("[db] no se pudieron crear las columnas de sesión; la sesión única queda DESACTIVADA:", (err as Error).message);
+  }
+}
+
+// Plantillas de inducción: nombre + lista de fármacos (vía y dosis fija o por kg),
+// guardadas en el servidor y compartidas. La lista de fármacos se serializa como JSON en
+// una sola columna TEXT (como custom_drugs.common_bolus). Se migra APARTE y de forma NO
+// fatal (igual que custom_drugs): si falla, el servidor arranca igualmente y las plantillas
+// de inducción quedan desactivadas (dbFeatures.inductionTemplates = false).
+const INDUCTION_TEMPLATES_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS induction_templates (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    drugs TEXT NOT NULL,
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_induction_templates_name ON induction_templates (LOWER(name));
+`;
+
+export async function migrateInductionTemplates(): Promise<void> {
+  try {
+    await pool.query(INDUCTION_TEMPLATES_SCHEMA);
+    dbFeatures.inductionTemplates = true;
+    // eslint-disable-next-line no-console
+    console.log("[db] tabla induction_templates lista (plantillas de inducción activadas).");
+  } catch (err) {
+    dbFeatures.inductionTemplates = false;
+    // eslint-disable-next-line no-console
+    console.error("[db] no se pudo crear induction_templates; las plantillas de inducción quedan DESACTIVADAS:", (err as Error).message);
   }
 }
 

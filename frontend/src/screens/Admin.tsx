@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
-import { api, ApiError, type AdminUserRow, type AuditEntry, type ApiAnesthesiologistAdmin } from "../api";
+import { api, ApiError, type AdminUserRow, type AuditEntry, type ApiAnesthesiologistAdmin, type ApiInductionTemplate } from "../api";
 import { hhmmss, dmy } from "../utils/time";
 import { useStore } from "../store/store";
+import { DRUGS, drugByName } from "../domain/drugs";
+
+// Vías de administración ofrecidas al definir una plantilla de inducción.
+const TEMPLATE_ROUTES = ["IV", "IM", "Subcutánea", "Intradural", "Epidural", "Perineural", "Inhalatoria", "Intranasal", "Oral", "Tópica"];
 
 type RetentionPreview = Awaited<ReturnType<typeof api.retentionPreview>>;
 
@@ -11,7 +15,7 @@ interface Props {
 }
 
 export function Admin({ onClose, onToast }: Props) {
-  const [tab, setTab] = useState<"users" | "anesth" | "audit" | "retention" | "settings">("users");
+  const [tab, setTab] = useState<"users" | "anesth" | "templates" | "audit" | "retention" | "settings">("users");
   const loadSettings = useStore((s) => s.loadSettings);
   const [firstTest, setFirstTest] = useState("60");
   const [reeval, setReeval] = useState("100");
@@ -188,6 +192,9 @@ export function Admin({ onClose, onToast }: Props) {
           <button className={tab === "anesth" ? "on" : ""} onClick={() => setTab("anesth")}>
             Anestesiólogos
           </button>
+          <button className={tab === "templates" ? "on" : ""} onClick={() => setTab("templates")}>
+            Plantillas inducción
+          </button>
           <button className={tab === "audit" ? "on" : ""} onClick={() => setTab("audit")}>
             Auditoría
           </button>
@@ -322,6 +329,8 @@ export function Admin({ onClose, onToast }: Props) {
         </>
       )}
 
+      {tab === "templates" && <InductionTemplatesTab onToast={onToast} onError={setError} />}
+
       {tab === "retention" && (
         <div className="card">
           <h2 style={{ fontSize: 16 }}>Autoborrado (RGPD)</h2>
@@ -413,5 +422,230 @@ export function Admin({ onClose, onToast }: Props) {
         </div>
       )}
     </div>
+  );
+}
+
+// ---- Plantillas de inducción (Admin → Ajustes) ----
+interface EditDrugRow {
+  drug: string;
+  route: string;
+  perKg: boolean;
+  dose: string;
+  unit: string;
+}
+
+function emptyRow(): EditDrugRow {
+  return { drug: "", route: "IV", perKg: false, dose: "", unit: "mg" };
+}
+
+function InductionTemplatesTab({ onToast, onError }: { onToast: (m: string) => void; onError: (m: string | null) => void }) {
+  const templates = useStore((s) => s.inductionTemplates);
+  const loadTemplates = useStore((s) => s.loadInductionTemplates);
+  const [editingId, setEditingId] = useState<string | null>(null); // null => creando nueva
+  const [name, setName] = useState("");
+  const [rows, setRows] = useState<EditDrugRow[]>([emptyRow()]);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    void loadTemplates();
+  }, [loadTemplates]);
+
+  function reset() {
+    setEditingId(null);
+    setName("");
+    setRows([emptyRow()]);
+  }
+
+  function pickDrug(i: number, value: string) {
+    setRows((rs) => {
+      const next = rs.slice();
+      const def = drugByName(value);
+      next[i] = { ...next[i], drug: value, unit: def?.defaultUnit && def.defaultUnit !== "%" ? def.defaultUnit : next[i].unit, route: def?.defaultRoute ?? next[i].route };
+      return next;
+    });
+  }
+  function setRow(i: number, field: keyof EditDrugRow, value: string | boolean) {
+    setRows((rs) => rs.map((r, j) => (j === i ? { ...r, [field]: value } : r)));
+  }
+  function addRow() {
+    setRows((rs) => [...rs, emptyRow()]);
+  }
+  function removeRow(i: number) {
+    setRows((rs) => (rs.length > 1 ? rs.filter((_, j) => j !== i) : rs));
+  }
+
+  function editTemplate(t: ApiInductionTemplate) {
+    setEditingId(t.id);
+    setName(t.name);
+    setRows(
+      t.drugs.map((d) => ({
+        drug: d.drug,
+        route: d.route ?? "IV",
+        perKg: !!d.perKg,
+        dose: String(d.dose),
+        unit: d.unit ?? "mg",
+      })),
+    );
+    onError(null);
+    if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function save() {
+    const cleanName = name.trim();
+    if (!cleanName) {
+      onError("Indica un nombre para la plantilla.");
+      return;
+    }
+    const drugs = rows
+      .map((r) => ({
+        drug: r.drug.trim(),
+        route: r.route.trim() || "IV",
+        perKg: r.perKg,
+        dose: parseFloat(r.dose.replace(",", ".")),
+        unit: r.unit.trim() || "mg",
+      }))
+      .filter((d) => d.drug && isFinite(d.dose) && d.dose > 0);
+    if (drugs.length === 0) {
+      onError("Añade al menos un fármaco con su dosis (fija o por kg).");
+      return;
+    }
+    setSaving(true);
+    onError(null);
+    try {
+      if (editingId) {
+        await api.updateInductionTemplate(editingId, { name: cleanName, drugs });
+        onToast("Plantilla actualizada");
+      } else {
+        await api.addInductionTemplate({ name: cleanName, drugs });
+        onToast("Plantilla creada");
+      }
+      await loadTemplates();
+      reset();
+    } catch (e) {
+      onError(e instanceof ApiError ? e.message : "Error");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function remove(t: ApiInductionTemplate) {
+    if (typeof window !== "undefined" && !window.confirm(`¿Eliminar la plantilla "${t.name}"?`)) return;
+    try {
+      await api.deleteInductionTemplate(t.id);
+      onToast("Plantilla eliminada");
+      if (editingId === t.id) reset();
+      await loadTemplates();
+    } catch (e) {
+      onError(e instanceof ApiError ? e.message : "Error");
+    }
+  }
+
+  return (
+    <>
+      <div className="card">
+        <h2 style={{ fontSize: 16 }}>{editingId ? "Editar plantilla de inducción" : "Nueva plantilla de inducción"}</h2>
+        <p className="sub">
+          Define un nombre y los fármacos con su vía y la dosis fija (total) o por kg. Al administrar fármacos, el botón «Plantillas» cargará estos fármacos con la dosis
+          calculada al peso del paciente (ajustable antes de registrar). No se asignan dosis por defecto: la que indiques aquí es la que se usa.
+        </p>
+        <div className="field">
+          <label>Nombre</label>
+          <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej. Inducción general adulto" />
+        </div>
+        <datalist id="induction-drug-list">
+          {DRUGS.filter((d) => !d.gas && !d.fluid).map((d) => (
+            <option key={d.name} value={d.name} />
+          ))}
+        </datalist>
+        <div className="section-title" style={{ margin: "8px 0 6px" }}>Fármacos</div>
+        {rows.map((r, i) => (
+          <div key={i} className="card" style={{ background: "var(--bg)", padding: 10, marginBottom: 8 }}>
+            <div className="row">
+              <div className="field" style={{ margin: 0, flex: 2 }}>
+                <label>Fármaco</label>
+                <input list="induction-drug-list" type="text" value={r.drug} onChange={(e) => pickDrug(i, e.target.value)} placeholder="Nombre del fármaco" />
+              </div>
+              <div className="field" style={{ margin: 0 }}>
+                <label>Vía</label>
+                <select value={r.route} onChange={(e) => setRow(i, "route", e.target.value)}>
+                  {TEMPLATE_ROUTES.map((ro) => (
+                    <option key={ro}>{ro}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="row" style={{ marginTop: 6 }}>
+              <div className="field" style={{ margin: 0 }}>
+                <label>Dosis</label>
+                <input inputMode="decimal" type="text" value={r.dose} onChange={(e) => setRow(i, "dose", e.target.value)} placeholder={r.perKg ? "por kg" : "total"} />
+              </div>
+              <div className="field" style={{ margin: 0 }}>
+                <label>Unidad</label>
+                <input type="text" value={r.unit} onChange={(e) => setRow(i, "unit", e.target.value)} placeholder="mg" />
+              </div>
+              <div className="field" style={{ margin: 0, flex: "0 0 auto", display: "flex", alignItems: "flex-end" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", marginBottom: 8 }}>
+                  <input type="checkbox" checked={r.perKg} onChange={(e) => setRow(i, "perKg", e.target.checked)} />
+                  por kg
+                </label>
+              </div>
+              <div className="field" style={{ margin: 0, flex: "0 0 auto", display: "flex", alignItems: "flex-end" }}>
+                <button className="btn ghost" style={{ marginBottom: 2 }} onClick={() => removeRow(i)} disabled={rows.length === 1} title="Quitar fármaco">
+                  ✕
+                </button>
+              </div>
+            </div>
+            <div className="sm muted" style={{ marginTop: 4 }}>
+              {r.drug && r.dose
+                ? r.perKg
+                  ? `${r.dose} ${r.unit}/kg · ${r.route}`
+                  : `${r.dose} ${r.unit} · ${r.route}`
+                : "Indica fármaco y dosis"}
+            </div>
+          </div>
+        ))}
+        <button className="btn ghost block" onClick={addRow} style={{ marginBottom: 10 }}>
+          + Añadir fármaco
+        </button>
+        <div className="row">
+          <button className="btn primary block" onClick={() => void save()} disabled={saving}>
+            {saving ? "Guardando…" : editingId ? "Guardar cambios" : "Crear plantilla"}
+          </button>
+          {editingId && (
+            <button className="btn block" onClick={reset} disabled={saving}>
+              Cancelar edición
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="card">
+        <h2 style={{ fontSize: 16 }}>Plantillas ({templates.length})</h2>
+        {templates.length === 0 ? (
+          <div className="empty">Aún no hay plantillas de inducción.</div>
+        ) : (
+          <div className="pill-list">
+            {templates.map((t) => (
+              <div className="pill" key={t.id}>
+                <span className="m">
+                  <strong>{t.name}</strong>
+                  <div className="sm">
+                    {t.drugs
+                      .map((d) => `${d.drug} ${d.dose} ${d.unit ?? "mg"}${d.perKg ? "/kg" : ""}${d.route && d.route !== "IV" ? ` (${d.route})` : ""}`)
+                      .join(" · ")}
+                  </div>
+                </span>
+                <button className="btn ghost" onClick={() => editTemplate(t)}>
+                  Editar
+                </button>
+                <button className="btn danger" onClick={() => void remove(t)}>
+                  Eliminar
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
   );
 }
