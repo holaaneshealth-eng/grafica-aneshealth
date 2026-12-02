@@ -2,6 +2,7 @@ import type { CaseState, InfusionRecord } from "../../domain/events";
 import { positionById } from "../../domain/positions";
 import { STANDARD_PARAMS, findParam } from "../../domain/monitoring";
 import { formatNum } from "../../domain/calculations";
+import { infusionChangeLabel } from "../../domain/infusionLabel";
 import { dmy } from "../../utils/time";
 import { milestoneCode } from "../config/milestones";
 import { resolveAlarmRange, isOutOfRange } from "../config/alarmRanges";
@@ -49,14 +50,6 @@ function simpleRateBaseUnit(doseUnit?: string): string | null {
   return m ? prettyUnit(m[1]) : null;
 }
 
-/** Redondea a 2 cifras significativas (para los ritmos ponderados: 0,1 µg/kg/min, no 0,0972). */
-function sig2(n: number): number {
-  if (!isFinite(n) || n === 0) return 0;
-  const power = 2 - Math.ceil(Math.log10(Math.abs(n)));
-  const f = Math.pow(10, power);
-  return Math.round(n * f) / f;
-}
-
 /** Redondeo "con sentido" para totales calculados de perfusión: sin decimales a partir de 10, uno por debajo. */
 function sensibleRound(v: number): number {
   return Math.abs(v) >= 10 ? Math.round(v) : Math.round(v * 10) / 10;
@@ -73,32 +66,14 @@ function infusionRowUnit(inf: InfusionRecord): string {
 function buildSegments(inf: InfusionRecord, endAt: number): Seg[] {
   const changes = (inf.changes ?? []).slice().sort((a, b) => a.at.localeCompare(b.at));
   const segs: Seg[] = [];
-  const modeLabel = inf.tci === "plasma" ? "Cp" : inf.tci === "efecto" ? "Ce" : "";
   let first = true;
   for (let i = 0; i < changes.length; i++) {
     const ch = changes[i];
     if (ch.stop) continue;
     const from = ms(ch.at);
     const next = changes[i + 1] ? ms(changes[i + 1].at) : inf.stoppedAt ? ms(inf.stoppedAt) : endAt;
-    // La PRIMERA etiqueta lleva la unidad (y el modelo en TCI): p. ej. "Ce 5 µg/ml (Schnider)".
-    // Las siguientes, solo el valor: "Ce 3,5" (TCI) o "8" (ritmo/dosis), para no repetir.
-    let label: string;
-    if (inf.tci) {
-      if (first) {
-        const unit = prettyUnit(inf.tciUnit ?? "µg/ml");
-        label = `${modeLabel} ${formatNum(ch.rateMlH)} ${unit}`;
-        if (inf.tciModel) label += ` (${inf.tciModel})`;
-      } else {
-        label = `${modeLabel} ${formatNum(ch.rateMlH)}`;
-      }
-    } else if (inf.gas) {
-      label = first ? `${formatNum(ch.gasPercent ?? 0)} %` : `${formatNum(ch.gasPercent ?? 0)}`;
-    } else if (ch.doseUnit && !/ml\/h/i.test(ch.doseUnit) && ch.weightBasedDose) {
-      // Ritmo ponderado: como mucho dos cifras significativas.
-      label = first ? `${formatNum(sig2(ch.weightBasedDose))} ${prettyUnit(ch.doseUnit)}` : `${formatNum(sig2(ch.weightBasedDose))}`;
-    } else {
-      label = first ? `${formatNum(ch.rateMlH)} ml/h` : `${formatNum(ch.rateMlH)}`;
-    }
+    // Etiqueta compartida con la gráfica de pantalla (TCI = diana con unidad, no ml/h).
+    const label = infusionChangeLabel(inf, ch, first);
     // Perfusión sin parada registrada: la barra termina en el fin de anestesia / salida.
     segs.push({ from, to: inf.active && i === changes.length - 1 ? endAt : next, label });
     first = false;

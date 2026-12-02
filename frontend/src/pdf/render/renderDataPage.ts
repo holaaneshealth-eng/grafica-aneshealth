@@ -4,7 +4,6 @@ import { registerFonts, FONT } from "../fonts/register";
 import { dmy, hhmm } from "../../utils/time";
 import { milestoneCode } from "../config/milestones";
 import { techniqueDetailLines } from "../../domain/techniqueRender";
-import { WHO_PHASES } from "../../domain/clinical";
 import { positionById, consciousnessLabel, airwayLabel, oxygenLabel, destinationLabel, tofLabel, PROTECTION_MEASURES } from "../../domain/positions";
 import { laborTotals } from "../../domain/laborTotals";
 import { deliveryLabel, instrumentalLabel, LABOR_COMPLICATIONS } from "../../domain/labor";
@@ -137,16 +136,6 @@ export function renderDataPage(doc: jsPDF, cs: CaseState): void {
     L.heading("Valoración preanestésica");
     if (cs.preop.history) L.kv("Antecedentes", cs.preop.history);
     if (cs.preop.medication) L.kv("Medicación", cs.preop.medication);
-  }
-
-  // ---- Seguridad / OMS ----
-  const safetyOk = [cs.safety.monitorChecked, cs.safety.ventilatorChecked, cs.safety.suctionReady, cs.safety.ambuReady].every((v) => v === true);
-  const whoDone = WHO_PHASES.map((ph) => ({ phase: ph.phase.split(" ·")[0], done: ph.items.filter((it) => cs.who[it.key] === true).length, total: ph.items.length }));
-  const whoAny = whoDone.some((p) => p.done > 0);
-  if (safetyOk || whoAny) {
-    L.heading("Checklists");
-    if (safetyOk) L.kv("Checklist de seguridad", "OK");
-    if (whoAny) L.kv("Checklist de la OMS", whoDone.map((p) => `${p.phase}: ${p.done}/${p.total}`).join("  ·  "));
   }
 
   // ---- Técnicas ----

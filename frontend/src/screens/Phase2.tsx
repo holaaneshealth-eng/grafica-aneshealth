@@ -17,7 +17,7 @@ import { TimeField } from "../components/TimeField";
 import type { VitalsRecord } from "../domain/events";
 import { hhmm, nowLocalInput, isoFromLocalInput, isoToLocalInput } from "../utils/time";
 import { formatNum } from "../domain/calculations";
-import { EXPOSURE_OPTIONS, insensibleLoss, WHO_PHASES } from "../domain/clinical";
+import { EXPOSURE_OPTIONS, insensibleLoss } from "../domain/clinical";
 import { techniqueDetailLines } from "../domain/techniqueRender";
 import { MILESTONE_QUICK, milestoneCode } from "../pdf/config/milestones";
 import { VENT_MODES } from "../pdf/config/chartParams";
@@ -28,13 +28,13 @@ interface Props {
   onAddVitalsAt?: (iso: string) => void;
 }
 
-type Tab = "safety" | "monitor" | "technique" | "record" | "charts";
+type Tab = "monitor" | "technique" | "record" | "charts";
 
 // Hitos esenciales (incluye PCR). Cualquier otro se añade como hito personalizable voluntario.
 const MILESTONES = MILESTONE_QUICK;
 
 export function Phase2({ cs, onToast, onAddVitalsAt }: Props) {
-  const [tab, setTab] = useState<Tab>("safety");
+  const [tab, setTab] = useState<Tab>("record");
   return (
     <div>
       {/* Registro del monitor: vía por imagen (1/2) + manual. Visible en cualquier pestaña. */}
@@ -42,9 +42,6 @@ export function Phase2({ cs, onToast, onAddVitalsAt }: Props) {
       <VentReminder cs={cs} />
 
       <div className="seg no-print" style={{ overflowX: "auto" }}>
-        <button className={tab === "safety" ? "on" : ""} onClick={() => setTab("safety")}>
-          Seguridad
-        </button>
         <button className={tab === "monitor" ? "on" : ""} onClick={() => setTab("monitor")}>
           Monitor
         </button>
@@ -59,12 +56,6 @@ export function Phase2({ cs, onToast, onAddVitalsAt }: Props) {
         </button>
       </div>
 
-      {tab === "safety" && (
-        <>
-          <SafetySection cs={cs} />
-          <WhoSection cs={cs} />
-        </>
-      )}
       {tab === "monitor" && <MonitorSection cs={cs} />}
       {tab === "technique" && <TechniqueSection cs={cs} />}
       {tab === "record" && <RecordSection cs={cs} onToast={onToast} />}
@@ -101,82 +92,6 @@ function VentReminder({ cs }: { cs: CaseState }) {
   return (
     <div className="no-print" style={{ margin: "0 0 10px", padding: "6px 10px", borderRadius: 8, background: "rgba(234,179,8,0.12)", border: "1px solid rgba(234,179,8,0.4)", fontSize: 13, color: "var(--text)" }}>
       ⏱ Hace {mins} min sin registro del respirador. Si no ha cambiado, pulsa «Sin cambios» en el respirador.
-    </div>
-  );
-}
-
-/* ---------------- Seguridad ---------------- */
-function SafetySection({ cs }: { cs: CaseState }) {
-  const append = useStore((s) => s.append);
-  const items: { key: keyof CaseState["safety"]; label: string }[] = [
-    { key: "monitorChecked", label: "Monitor comprobado" },
-    { key: "ventilatorChecked", label: "Respirador comprobado" },
-    { key: "suctionReady", label: "Aspirador disponible y operativo" },
-    { key: "ambuReady", label: "Ambú localizado y operativo" },
-  ];
-  function set(key: string, value: boolean) {
-    append(cs.caseId, "SAFETY_CHECK_SET", { item: key, value });
-  }
-  return (
-    <div className="card">
-      <h2>Checklist de seguridad</h2>
-      <p className="sub">Todos los puntos deben quedar en "Sí" (OK). Si alguno no está OK, no se puede proseguir a la generación de la gráfica.</p>
-      {items.map((it) => (
-        <div className="check-row" key={it.key}>
-          <span className="label">{it.label}</span>
-          <div style={{ width: 180 }}>
-            <div className="yesno">
-              <button className={`yes ${cs.safety[it.key] === true ? "on" : ""}`} onClick={() => set(it.key, true)}>
-                Sí
-              </button>
-              <button className={`no ${cs.safety[it.key] === false ? "on" : ""}`} onClick={() => set(it.key, false)}>
-                No
-              </button>
-            </div>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/* ---------------- Checklist quirúrgico de la OMS ---------------- */
-function WhoSection({ cs }: { cs: CaseState }) {
-  const append = useStore((s) => s.append);
-  function set(key: string, value: boolean) {
-    append(cs.caseId, "WHO_CHECK_SET", { item: key, value });
-  }
-  const total = WHO_PHASES.reduce((n, p) => n + p.items.length, 0);
-  const done = WHO_PHASES.reduce((n, p) => n + p.items.filter((it) => cs.who[it.key] === true).length, 0);
-  return (
-    <div className="card">
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <h2 style={{ flex: 1 }}>Checklist quirúrgico de la OMS</h2>
-        <span className="muted" style={{ fontSize: 13 }}>
-          {done}/{total}
-        </span>
-      </div>
-      <p className="sub">Lista de verificación de seguridad quirúrgica (3 fases). Marca cada punto verificado.</p>
-      {WHO_PHASES.map((ph) => (
-        <div key={ph.phase} style={{ marginBottom: 12 }}>
-          <div className="section-title" style={{ margin: "6px 0" }}>{ph.phase}</div>
-          {ph.items.map((it) => {
-            const checked = cs.who[it.key] === true;
-            return (
-              <div className="check-row" key={it.key}>
-                <span className="label">{it.label}</span>
-                <button
-                  className={`btn ${checked ? "primary" : "ghost"}`}
-                  style={{ minWidth: 128, minHeight: 40 }}
-                  onClick={() => set(it.key, !checked)}
-                >
-                  {checked ? "✓ Verificado" : "Marcar"}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      ))}
     </div>
   );
 }
@@ -608,6 +523,9 @@ function RecordSection({ cs, onToast }: { cs: CaseState; onToast?: (m: string) =
             Registrar / editar respirador
           </button>
         </div>
+        <button className="btn lg block" style={{ marginTop: 8 }} onClick={() => openQuickMilestone("Maniobra de reclutamiento")}>
+          Maniobra de reclutamiento (MR)
+        </button>
       </div>
       {respModal && <VitalsModal cs={cs} group="resp" onClose={() => setRespModal(false)} onDone={(m) => { onToast?.(m); setRespModal(false); }} />}
 
@@ -998,9 +916,6 @@ function RecordSection({ cs, onToast }: { cs: CaseState; onToast?: (m: string) =
 }
 
 export function phase2Ready(cs: CaseState): boolean {
-  const s = cs.safety;
-  // Todos los puntos de seguridad deben estar en OK (Sí). Si alguno no lo está,
-  // no se puede proseguir a la generación de la gráfica.
-  const safetyOk = [s.monitorChecked, s.ventilatorChecked, s.suctionReady, s.ambuReady].every((v) => v === true);
-  return safetyOk && cs.monitoring.standard.length + cs.monitoring.custom.length > 0 && cs.techniques.length > 0;
+  // Sin checklist de seguridad: basta con haber registrado monitorización y técnica.
+  return cs.monitoring.standard.length + cs.monitoring.custom.length > 0 && cs.techniques.length > 0;
 }

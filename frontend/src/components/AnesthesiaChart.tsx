@@ -2,6 +2,7 @@ import { useMemo, type ReactNode, type MouseEvent } from "react";
 import type { CaseState } from "../domain/events";
 import { hhmm } from "../utils/time";
 import { formatNum } from "../domain/calculations";
+import { infusionChangeLabel } from "../domain/infusionLabel";
 
 interface Props {
   cs: CaseState;
@@ -34,6 +35,7 @@ const MS_CODES: { match: RegExp; code: string }[] = [
   { match: /despertar|educci[oó]n/i, code: "DES" },
   { match: /torniquete/i, code: "TQ" },
   { match: /clampaje|clamp/i, code: "CLP" },
+  { match: /reclut/i, code: "MR" },
 ];
 
 function milestoneCode(label: string): string {
@@ -245,7 +247,7 @@ export function AnesthesiaChart({ cs, light, big, hideLegend, onTimeClick }: Pro
                     <rect x={x1} y={y - half} width={Math.max(1.5, x2 - x1)} height={half * 2} rx={3} fill={color} opacity={0.6} />
                     {changes.map((c, ci) => (
                       <text key={ci} x={clampX(X(c.at))} y={y - (big ? 13 : 9)} fontSize={fs(11.5)} fontWeight={600} fill={color} textAnchor="middle">
-                        {inf.gas ? `${formatNum(c.gasPercent ?? 0)}%` : inf.fluid ? `${inf.volumeMl ?? 500}ml` : `${formatNum(c.rateMlH)}`}
+                        {inf.fluid ? `${inf.volumeMl ?? 500}ml` : infusionChangeLabel(inf, c, ci === 0)}
                       </text>
                     ))}
                   </g>

@@ -11,7 +11,6 @@ import { milestoneCode } from "../pdf/config/milestones";
 import { STANDARD_PARAMS } from "../domain/monitoring";
 import { formatNum } from "../domain/calculations";
 import { techniqueDetailLines } from "../domain/techniqueRender";
-import { WHO_PHASES } from "../domain/clinical";
 import { AnesthesiaEndModal } from "../components/AnesthesiaEndModal";
 import { SignModal, ResponsibleModal, type SignResult } from "../components/AnesthSign";
 import { positionById, consciousnessLabel, airwayLabel, oxygenLabel, destinationLabel, bromageLabel, tofLabel, PROTECTION_MEASURES } from "../domain/positions";
@@ -57,17 +56,6 @@ export function Summary({ cs, onToast, canSign, canReopen }: Props) {
   const totalBleeding = cs.balances.reduce((s, x) => s + (x.bleedingMl ?? 0), 0);
   const totalDiuresis = cs.balances.reduce((s, x) => s + (x.diuresisMl ?? 0), 0);
   const totalInsensible = cs.balances.reduce((s, x) => s + (x.insensibleMl ?? 0), 0);
-
-  // Resumen del checklist de la OMS (solo se plasma si se ha marcado algo).
-  const whoDone = WHO_PHASES.map((ph) => ({
-    phase: ph.phase,
-    done: ph.items.filter((it) => cs.who[it.key] === true).length,
-    total: ph.items.length,
-  }));
-  const whoAnyChecked = whoDone.some((p) => p.done > 0);
-
-  // El checklist de seguridad se resume como OK (el gating impide llegar aquí si no lo está).
-  const safetyOk = [cs.safety.monitorChecked, cs.safety.ventilatorChecked, cs.safety.suctionReady, cs.safety.ambuReady].every((v) => v === true);
 
   async function renderCanvas(el: HTMLElement): Promise<HTMLCanvasElement> {
     return html2canvas(el, { scale: 2, backgroundColor: "#ffffff", useCORS: true });
@@ -395,16 +383,6 @@ export function Summary({ cs, onToast, canSign, canReopen }: Props) {
                 </tr>
               </tbody>
             </table>
-            <h2 className="sheet-h2-mini">Checklist de seguridad</h2>
-            <div className="sheet-mini" style={{ fontWeight: 700, color: "#0e7c7b" }}>{safetyOk ? "✓ OK" : "—"}</div>
-            {whoAnyChecked && (
-              <>
-                <h2 className="sheet-h2-mini">Checklist de la OMS</h2>
-                <div className="sheet-mini">
-                  {whoDone.map((p) => `${p.phase.split(" ·")[0]}: ${p.done}/${p.total}`).join(" · ")}
-                </div>
-              </>
-            )}
           </div>
           <div>
             <h2>Técnicas anestésicas</h2>
