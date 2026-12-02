@@ -15,6 +15,62 @@
   --tap: 60px;
   --shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
   --safe-b: env(safe-area-inset-bottom, 0px);
+  color-scheme: dark;
+}
+
+/* ---------- Modo claro ---------- */
+/* El oscuro es el valor por defecto (:root). En claro se reescriben las variables y los
+   pocos colores que estaban fijados en oscuro. La hoja impresa (.sheet*) NO cambia. */
+[data-theme="light"] {
+  --bg: #f3f5f7;
+  --bg-elev: #ffffff;
+  --bg-elev-2: #e9edf1;
+  --line: #d3dbe2;
+  --text: #16212b;
+  --text-dim: #566573;
+  --accent: #0e9488;
+  --accent-2: #0b6b63;
+  --danger: #dc2626;
+  --warn: #b45309;
+  --ok: #15803d;
+  --shadow: 0 6px 20px rgba(20, 40, 60, 0.12);
+  color-scheme: light;
+}
+
+/* Barras translúcidas que tenían el color de fondo oscuro fijado. */
+[data-theme="light"] .topbar {
+  background: rgba(255, 255, 255, 0.9);
+}
+[data-theme="light"] .actionbar {
+  background: linear-gradient(180deg, rgba(243, 245, 247, 0) 0%, rgba(243, 245, 247, 0.96) 22%);
+}
+
+/* Texto sobre tintes translúcidos: en claro necesita tonos oscuros para contrastar. */
+[data-theme="light"] .alert {
+  color: #92400e;
+}
+[data-theme="light"] .alert.danger {
+  color: #991b1b;
+}
+[data-theme="light"] .btn.danger {
+  color: #b91c1c;
+}
+[data-theme="light"] .yesno button.yes.on {
+  color: #166534;
+}
+[data-theme="light"] .yesno button.no.on {
+  color: #991b1b;
+}
+[data-theme="light"] .reminder-banner {
+  color: #92400e;
+}
+[data-theme="light"] .floating-stop {
+  color: #92400e;
+}
+
+/* Selectores de fecha/hora nativos en claro. */
+[data-theme="light"] .time-field input[type="datetime-local"] {
+  color-scheme: light;
 }
 
 * {

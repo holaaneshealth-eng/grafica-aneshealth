@@ -25,6 +25,8 @@ export default function App() {
   const bootstrap = useStore((s) => s.bootstrap);
   const handleUnauthorized = useStore((s) => s.handleUnauthorized);
   const logout = useStore((s) => s.logout);
+  const theme = useStore((s) => s.theme);
+  const toggleTheme = useStore((s) => s.toggleTheme);
 
   const activeCaseId = useStore((s) => s.activeCaseId);
   const openCase = useStore((s) => s.openCase);
@@ -200,6 +202,14 @@ export default function App() {
           {online ? (pending > 0 ? `Sync ${pending}` : "En línea") : "Offline"}
         </span>
         <span className="clock no-print">{hhmmss(clock).slice(0, 5)}</span>
+        <button
+          className="link-btn no-print"
+          onClick={toggleTheme}
+          title={theme === "dark" ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
+          aria-label={theme === "dark" ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
+        >
+          {theme === "dark" ? "☀" : "☾"}
+        </button>
         <span className="user-chip no-print">
           {user.displayName}
           {user.role === "admin" && (
